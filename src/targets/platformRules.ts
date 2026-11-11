@@ -15,12 +15,22 @@ export interface NoiseRule {
 
 export const GENEXUS_ABORT_REASON = 'GeneXus top.location redirects abort in-flight requests (net::ERR_ABORTED); not an application failure';
 
+/**
+ * NPDev (2026-11-10, measured on the real WmsOffice): the business shell asks for the UI contract bundle of EVERY concept (27) the moment it loads, with no token yet, and
+ * then redirects to the login page (or the next page of the test), which aborts what is still in flight. One passing run had 73 failed requests; 36 were net::ERR_ABORTED
+ * of GET /api/... in flight when the page moved on. An HTTP 401 is NOT in this rule (and no status ever is): the 401s before sign-in stay in the evidence.
+ */
+export const NPDEV_ABORT_REASON = 'NPDev shell redirects (to the login page, to the next page) abort requests in flight (net::ERR_ABORTED); not an application failure';
+
 export function noiseRulesFor(profile: Pick<TargetProfile, 'platform' | 'noiseFilters'> | undefined): NoiseRule[] {
   if (!profile) return [];
   const rules: NoiseRule[] = [];
 
   if (profile.platform === 'genexus') {
     rules.push({ reason: GENEXUS_ABORT_REASON, matches: (item) => item.failureText?.includes('net::ERR_ABORTED') === true });
+  }
+  if (profile.platform === 'npdev') {
+    rules.push({ reason: NPDEV_ABORT_REASON, matches: (item) => item.failureText?.includes('net::ERR_ABORTED') === true });
   }
 
   for (const filter of profile.noiseFilters) {

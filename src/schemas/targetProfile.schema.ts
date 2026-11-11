@@ -57,15 +57,18 @@ export const targetProfileSchema = z
     // `PUT /v1/targets/:id` keeps the stored list when the body omits it, and removes it when the body says `null` (neither is in this stored shape).
     allowedUsers: z.array(z.string().regex(USER_ID_PATTERN, USER_ID_MESSAGE)).max(200).optional(),
     loginRoutine: safeName.optional(),
-    // T8.1: the "login gate" (genexus conventions, 1): where the app must be once the login is done. With platform `genexus`, a run that uses a
-    // credential set gets `loginRoutine` included automatically, followed by a wait for this URL fragment, so a login that did not complete fails
-    // HERE and not as a confusing timeout later.
+    // T8.1: the "login gate" (genexus conventions, 1): where the app must be once the login is done. With platform `genexus` or `npdev`, a run that uses a
+    // credential set gets `loginRoutine` included automatically, followed by a wait for the gate, so a login that did not complete fails HERE and not as a
+    // confusing timeout later. The gate is a URL fragment (`urlContains`, what GeneXus pages have) OR an element that is visible only once signed in
+    // (`selector`, what NPDev needs: its login URL already carries `next=%2Fnpdev-business-ui`, so a URL check passes while the login has failed). Exactly one.
     loginGate: z
       .object({
-        urlContains: z.string().min(1).max(500),
+        urlContains: z.string().min(1).max(500).optional(),
+        selector: z.string().min(1).max(500).optional(),
         timeoutMs: z.number().int().min(1000).max(60_000).default(15_000),
       })
       .strict()
+      .refine((gate) => (gate.urlContains === undefined) !== (gate.selector === undefined), { message: 'give exactly one of urlContains or selector' })
       .optional(),
     buildInfo: z
       .discriminatedUnion('kind', [

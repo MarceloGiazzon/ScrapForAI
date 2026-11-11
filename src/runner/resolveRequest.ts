@@ -22,6 +22,16 @@ export { RequestResolutionError };
 /** Id of the include the profile's login gets (T8.1); its steps become `autologin.<stepId>`. */
 export const AUTO_LOGIN_ID = 'autologin';
 
+/** The wait that follows the profile's login: for the URL fragment (GeneXus) or for the element that exists only once signed in (NPDev). The schema guarantees exactly one. */
+export function loginGateStep(gate: { urlContains?: string; selector?: string; timeoutMs: number }): ExplorationStep {
+  const id = `${AUTO_LOGIN_ID}-gate`;
+  return (
+    gate.selector !== undefined
+      ? { id, action: 'waitForSelector', selector: gate.selector, state: 'visible', timeoutMs: gate.timeoutMs }
+      : { id, action: 'waitForUrlContains', value: gate.urlContains ?? '', timeoutMs: gate.timeoutMs }
+  ) as ExplorationStep;
+}
+
 /** T5.7: the methods of every httpRequest in the (expanded) steps and teardown, branches included. */
 function httpMethodsUsed(request: { steps: readonly object[]; teardown?: readonly object[] }): string[] {
   const methods: string[] = [];
@@ -100,7 +110,7 @@ export async function resolveExplorationRequest(
   let faultsForbiddenBy: string | undefined;
   let httpMethods: HttpMethod[] | undefined;
   let maxSessionsPerCredential = 1;
-  let autoLoginSource: { routineId: string; gate?: { urlContains: string; timeoutMs: number } } | undefined;
+  let autoLoginSource: { routineId: string; gate?: { urlContains?: string; selector?: string; timeoutMs: number } } | undefined;
 
   if (request.targetProfile !== undefined) {
     const profile = await getTarget(request.targetProfile);
@@ -117,8 +127,8 @@ export async function resolveExplorationRequest(
     maxSessionsPerCredential = profile.flags.maxSessionsPerCredential ?? 1;
     faultsForbiddenBy = profile.environment === 'staging' && !profile.flags.allowFaults ? profile.id : undefined;
     httpMethods = profile.http?.allowedMethods;
-    // T8.1: a genexus profile logs in for you when the run uses one of its credential sets (platform npdev: rules still to be gathered with that team).
-    if (profile.platform === 'genexus' && profile.loginRoutine && request.credentialSet !== undefined && request.options.autoLogin !== false) {
+    // T8.1: a genexus or npdev profile logs in for you when the run uses one of its credential sets (npdev since 2026-11-10: measured on the real WmsOffice, see platformRules.ts).
+    if ((profile.platform === 'genexus' || profile.platform === 'npdev') && profile.loginRoutine && request.credentialSet !== undefined && request.options.autoLogin !== false) {
       autoLoginSource = { routineId: profile.loginRoutine, ...(profile.loginGate ? { gate: profile.loginGate } : {}) };
     }
     // The caller's own buildId wins; "provided" means the profile expects the caller to say it, so nothing to probe.
@@ -148,9 +158,7 @@ export async function resolveExplorationRequest(
   if (autoLoginSource && !typesCredential(expanded.steps)) {
     const loginSteps: ExplorationStep[] = [
       { id: AUTO_LOGIN_ID, action: 'include', routineId: autoLoginSource.routineId },
-      ...(autoLoginSource.gate
-        ? ([{ id: `${AUTO_LOGIN_ID}-gate`, action: 'waitForUrlContains', value: autoLoginSource.gate.urlContains, timeoutMs: autoLoginSource.gate.timeoutMs }] as ExplorationStep[])
-        : []),
+      ...(autoLoginSource.gate ? [loginGateStep(autoLoginSource.gate)] : []),
     ];
     expanded = await expandIncludes({ ...expandInput, steps: [...loginSteps, ...request.steps] }, expandOptions);
     const used = expanded.includes.find((ref) => ref.routineId === autoLoginSource!.routineId);
