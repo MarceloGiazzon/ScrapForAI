@@ -7,8 +7,13 @@
  *   alert    = recent > baseline x alertRatio AND recent - baseline >= minDeltaMs.
  * Only GREEN runs and steps that PASSED count: a failed run is cut short (or waited for a timeout), so its times say nothing about speed.
  *
- * A population is (routine version, profile, origin): a new version has different steps, `functional` runs stub images and are faster, and another
+ * A population is (routine version, profile, origin, pace): a new version has different steps, `functional` runs stub images and are faster, and another
  * environment is another machine. The analysis looks at the population of the LATEST run; older records stay in the file and are listed by `populations`.
+ *
+ * `pace` (2026-11-10): a run that starts less than `burstGapMs` after the routine's previous run (same version, profile and origin) is a `burst` run; any other
+ * is `isolated`. The application under test is warm for the first and cold for the second: on the real WmsOffice a plugin call took 5-10 ms inside a burst
+ * and 450-1300 ms after a pause (the app's own log says so), so a baseline made of a development burst flagged every nightly run as "12x slower" on the
+ * same build. A step's baseline is only ever compared with runs that started the same way. `burstGapMs` 0 (or absent) puts every run in `isolated`.
  */
 
 export interface PerfStep {
@@ -44,6 +49,8 @@ export interface PerfConfig {
   minBaselineRuns: number;
   alertRatio: number;
   minDeltaMs: number;
+  /** A run that starts less than this long after the routine's previous run is a `burst` run (see the top of the file). 0 or absent: no run is. */
+  burstGapMs?: number;
 }
 
 export interface PerfPoint {
@@ -80,10 +87,19 @@ export interface Population {
   lastAt: string;
 }
 
+/** How a run started relative to the routine's previous one: the application is warm in a burst and cold after a pause. */
+export type Pace = 'burst' | 'isolated';
+export const PACES: readonly Pace[] = ['burst', 'isolated'];
+
+/** A population of the performance series: the flakiness analysis keeps its own, without a pace (a flaky routine is flaky however it was started). */
+export interface PerfPopulation extends Population {
+  pace: Pace;
+}
+
 export interface RoutineAnalysis {
-  population?: Population;
+  population?: PerfPopulation;
   /** Every population found in the records, newest first. */
-  populations: Population[];
+  populations: PerfPopulation[];
   runs: number;
   greenRuns: number;
   run?: SeriesAnalysis;
@@ -100,7 +116,23 @@ export function median(values: number[]): number {
 }
 
 const round = (value: number): number => Math.round(value * 10) / 10;
-const keyOf = (record: Pick<PerfRecord, 'version' | 'profile' | 'env'>): string => `${record.version}|${record.profile}|${record.env}`;
+const groupKey = (record: Pick<PerfRecord, 'version' | 'profile' | 'env'>): string => `${record.version}|${record.profile}|${record.env}`;
+const keyOf = (record: Pick<PerfRecord, 'version' | 'profile' | 'env'>, pace: Pace): string => `${groupKey(record)}|${pace}`;
+
+/**
+ * The pace of every record, from the time since the previous record of the same (version, profile, origin). `ordered` is oldest first. The first record of a group has no
+ * previous run: it is `isolated`, as is the first run after any pause.
+ */
+function pacesOf(ordered: PerfRecord[], burstGapMs: number | undefined): Pace[] {
+  const lastAt = new Map<string, number>();
+  return ordered.map((record) => {
+    const key = groupKey(record);
+    const at = Date.parse(record.at);
+    const before = lastAt.get(key);
+    lastAt.set(key, at);
+    return before !== undefined && burstGapMs !== undefined && burstGapMs > 0 && at - before < burstGapMs ? 'burst' : 'isolated';
+  });
+}
 const knownBuild = (buildId: string | undefined): string | undefined => (buildId && buildId !== 'unknown' ? buildId : undefined);
 
 interface Sample extends PerfPoint {}
@@ -144,17 +176,20 @@ export function analyzeSamples(id: string, samples: Sample[], config: PerfConfig
   };
 }
 
-export function populationsOf(records: PerfRecord[]): Population[] {
-  const found = new Map<string, Population>();
-  for (const record of records) {
-    const key = keyOf(record);
+export function populationsOf(records: PerfRecord[], burstGapMs?: number): PerfPopulation[] {
+  const ordered = [...records].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const paces = pacesOf(ordered, burstGapMs);
+  const found = new Map<string, PerfPopulation>();
+  ordered.forEach((record, index) => {
+    const pace = paces[index]!;
+    const key = keyOf(record, pace);
     const current = found.get(key);
-    if (!current) found.set(key, { version: record.version, profile: record.profile, env: record.env, runs: 1, lastAt: record.at });
+    if (!current) found.set(key, { version: record.version, profile: record.profile, env: record.env, pace, runs: 1, lastAt: record.at });
     else {
       current.runs += 1;
       if (record.at > current.lastAt) current.lastAt = record.at;
     }
-  }
+  });
   return [...found.values()].sort((a, b) => (a.lastAt < b.lastAt ? 1 : -1));
 }
 
@@ -162,17 +197,18 @@ export function populationsOf(records: PerfRecord[]): Population[] {
  * `records` in any order. `select` picks a population (default: the one of the most recent record).
  * Steps are the ones of the latest green run of the population, in their order.
  */
-export function analyzeRoutine(records: PerfRecord[], config: PerfConfig, options: { limit?: number; select?: Partial<Pick<Population, 'version' | 'profile' | 'env'>> } = {}): RoutineAnalysis {
+export function analyzeRoutine(records: PerfRecord[], config: PerfConfig, options: { limit?: number; select?: Partial<Pick<PerfPopulation, 'version' | 'profile' | 'env' | 'pace'>> } = {}): RoutineAnalysis {
   const limit = options.limit ?? 60;
   const ordered = [...records].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
-  const populations = populationsOf(ordered);
+  const populations = populationsOf(ordered, config.burstGapMs);
+  const paces = pacesOf(ordered, config.burstGapMs);
   const empty: RoutineAnalysis = { populations, runs: ordered.length, greenRuns: 0, steps: [], alerts: [] };
 
   const select = options.select ?? {};
-  const target = populations.find((population) => (select.version === undefined || population.version === select.version) && (select.profile === undefined || population.profile === select.profile) && (select.env === undefined || population.env === select.env));
+  const target = populations.find((population) => (select.version === undefined || population.version === select.version) && (select.profile === undefined || population.profile === select.profile) && (select.env === undefined || population.env === select.env) && (select.pace === undefined || population.pace === select.pace));
   if (!target) return empty;
 
-  const group = ordered.filter((record) => keyOf(record) === keyOf(target));
+  const group = ordered.filter((record, index) => keyOf(record, paces[index]!) === keyOf(target, target.pace));
   const green = group.filter((record) => record.status === 'passed');
   const toSample = (record: PerfRecord, durationMs: number): Sample => ({ at: record.at, jobId: record.jobId, durationMs, ...(record.buildId ? { buildId: record.buildId } : {}) });
 

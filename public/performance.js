@@ -70,7 +70,8 @@ function seriesRow(series, recentRuns) {
 }
 
 function populationLabel(population) {
-  return `v${population.version} · ${population.profile} · ${population.env} (${population.runs} runs)`;
+  const pace = population.pace === 'burst' ? 'back-to-back runs' : 'runs after a pause';
+  return `v${population.version} · ${population.profile} · ${population.env} · ${pace} (${population.runs} runs)`;
 }
 
 async function showRoutine(routineId, select = {}) {
@@ -81,6 +82,7 @@ async function showRoutine(routineId, select = {}) {
   if (select.version !== undefined) query.set('version', String(select.version));
   if (select.profile) query.set('profile', select.profile);
   if (select.env) query.set('env', select.env);
+  if (select.pace) query.set('pace', select.pace);
   const data = await apiFetch(`/v1/metrics/routines/${encodeURIComponent(routineId)}?${query.toString()}`);
 
   const nodes = [el('h2', { text: routineId })];
@@ -88,12 +90,12 @@ async function showRoutine(routineId, select = {}) {
     const chooser = el('select', {
       onchange: (event) => {
         const chosen = data.populations[Number(event.target.value)];
-        showRoutine(routineId, { version: chosen.version, profile: chosen.profile, env: chosen.env }).catch((error) => console.error(error));
+        showRoutine(routineId, { version: chosen.version, profile: chosen.profile, env: chosen.env, pace: chosen.pace }).catch((error) => console.error(error));
       },
     });
     data.populations.forEach((population, index) => {
       const option = el('option', { value: String(index), text: populationLabel(population) });
-      if (data.population && population.version === data.population.version && population.profile === data.population.profile && population.env === data.population.env) option.selected = true;
+      if (data.population && population.version === data.population.version && population.profile === data.population.profile && population.env === data.population.env && population.pace === data.population.pace) option.selected = true;
       chooser.appendChild(option);
     });
     nodes.push(el('div', { class: 'field' }, [el('label', { text: 'Measured population' }), chooser]));

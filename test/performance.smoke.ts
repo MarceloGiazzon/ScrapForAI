@@ -29,6 +29,8 @@ process.env.ARTIFACT_DIR = path.join(dataDir, 'artifacts');
 process.env.ALLOWED_TARGET_ORIGINS = site.origin;
 process.env.ALLOWED_RESOURCE_ORIGINS = site.origin;
 process.env.MAX_PARALLEL_JOBS = '1';
+// This smoke makes its baseline with back-to-back runs and wants the alert on them: the separation of "burst" and "isolated" runs (test/performance.test.ts) is off here.
+process.env.PERF_BURST_GAP_SECONDS = '0';
 
 const express = (await import('express')).default;
 const { metricsRouter } = await import('../src/routes/metrics.routes.js');

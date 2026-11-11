@@ -13,6 +13,8 @@ process.env.SCRAPFORAI_DATA_DIR = dataDir;
 process.env.ARTIFACT_DIR = path.join(dataDir, 'artifacts');
 process.env.ALLOWED_TARGET_ORIGINS = 'https://dev.example.com';
 process.env.PERF_MAX_RECORDS = '30';
+// These tests write one record a minute and are about thresholds and builds, not about pace (below): no run is a "burst" here, so a population is what it was.
+process.env.PERF_BURST_GAP_SECONDS = '0';
 
 const { analyzeRoutine, analyzeSamples, median, populationsOf } = await import('../src/metrics/perfAnalysis.js');
 const { perfRecordOf, recordRunMetrics } = await import('../src/metrics/perfRecorder.js');
@@ -143,6 +145,90 @@ test('analyzeRoutine: a new version, another profile and another environment are
 
   assert.equal(analyzeRoutine(all, CONFIG, { select: { version: 9 } }).population, undefined);
   assert.equal(analyzeRoutine([], CONFIG).steps.length, 0);
+});
+
+// ---- pace: the real WmsOffice case. A development burst (warm application, the step took ~50 ms) and nightly runs (cold, ~850 ms) on the SAME build were
+// compared with each other and every nightly run read "12x slower". Times and values below are the ones measured on 2026-11-05 .. 2026-11-10.
+const at = (iso: string) => new Date(iso).toISOString();
+const timed = (iso: string, waitRows: number, overrides: Record<string, unknown> = {}) => ({
+  jobId: `job_${iso}`,
+  at: at(iso),
+  version: 1,
+  profile: 'full' as const,
+  env: 'http://localhost:8100',
+  buildId: '2026-09-29T132447.379129900Z',
+  status: 'passed' as const,
+  durationMs: 4000 + waitRows,
+  steps: [{ id: 'go', durationMs: 900, status: 'passed' as const }, { id: 'wait-rows', durationMs: waitRows, status: 'passed' as const }],
+  ...overrides,
+});
+const WMS_RECORDS = [
+  timed('2026-11-05T05:08:00Z', 1894), // the first run ever: cold
+  ...[48, 46, 48, 62, 69, 129, 46, 41, 91, 175].map((ms, i) => timed(new Date(Date.parse('2026-11-05T05:13:00Z') + i * 20_000).toISOString(), ms)), // a burst, 20 s apart
+  timed('2026-11-08T23:08:00Z', 1364),
+  timed('2026-11-08T23:13:00Z', 852),
+  timed('2026-11-08T23:52:00Z', 833),
+  timed('2026-11-09T05:00:00Z', 858),
+  timed('2026-11-10T05:00:00Z', 857),
+];
+const GAP = { ...CONFIG, burstGapMs: 120_000 };
+
+test('analyzeRoutine: without pace the nightly runs read "12x slower" against a burst; with pace they are compared with runs that started the same way', () => {
+  const before = analyzeRoutine(WMS_RECORDS, CONFIG);
+  const waitBefore = before.steps.find((step) => step.id === 'wait-rows')!;
+  assert.equal(waitBefore.alert, true, 'the old behaviour, kept when no gap is configured');
+  assert.equal(waitBefore.baselineMs, 69);
+  assert.equal(waitBefore.recentMs, 857);
+  assert.equal(before.population?.pace, 'isolated', 'with no gap every run is isolated: one population, as before');
+
+  const after = analyzeRoutine(WMS_RECORDS, GAP);
+  assert.equal(after.population?.pace, 'isolated', 'the latest run started after a pause');
+  assert.deepEqual(after.alerts, [], 'no false alert');
+  const wait = after.steps.find((step) => step.id === 'wait-rows')!;
+  assert.equal(wait.samples, 7, 'the first run, the first run of the burst (it came after a pause) and the five later ones: the other nine are not in it');
+  assert.equal(wait.baselineMs, undefined);
+  assert.match(wait.note ?? '', /needs 8 green runs/, 'it says what it waits for instead of comparing with the wrong runs');
+});
+
+test('analyzeRoutine: both paces are listed, the burst one can be selected and is judged on its own', () => {
+  const analysis = analyzeRoutine(WMS_RECORDS, GAP);
+  assert.deepEqual(
+    analysis.populations.map((population) => [population.pace, population.runs]),
+    [['isolated', 7], ['burst', 9]],
+    'newest first',
+  );
+  const burst = analyzeRoutine(WMS_RECORDS, GAP, { select: { pace: 'burst' } });
+  assert.equal(burst.population?.pace, 'burst');
+  assert.equal(burst.run?.samples, 9);
+  assert.equal(burst.alerts.length, 0);
+  assert.equal(analyzeRoutine(WMS_RECORDS, GAP, { select: { pace: 'burst', version: 9 } }).population, undefined);
+});
+
+test('analyzeRoutine: a real slowdown inside the nightly runs is still an alert', () => {
+  const nightly = Array.from({ length: 9 }, (_, i) => timed(new Date(Date.parse('2026-11-01T05:00:00Z') + i * 86_400_000).toISOString(), 850));
+  const slower = Array.from({ length: 3 }, (_, i) => timed(new Date(Date.parse('2026-11-10T05:00:00Z') + i * 86_400_000).toISOString(), 2400));
+  const analysis = analyzeRoutine([...nightly, ...slower], GAP);
+  assert.equal(analysis.population?.pace, 'isolated');
+  assert.deepEqual(analysis.alerts, ['(run)', 'wait-rows']);
+  assert.equal(analysis.steps.find((step) => step.id === 'wait-rows')!.baselineMs, 850);
+});
+
+test('pace: measured from the previous run of the SAME version, profile and origin; a gap of exactly the limit is isolated; no gap or 0 turns it off', () => {
+  const run = (iso: string, over: Record<string, unknown> = {}) => timed(iso, 50, over) as never;
+  const records = [
+    run('2026-11-10T10:00:00Z'),
+    run('2026-11-10T10:00:10Z', { env: 'http://other:1' }), // another machine: does not warm the first one's application
+    run('2026-11-10T10:00:20Z'), // 20 s after the first of its own origin: a burst
+    run('2026-11-10T10:02:20Z'), // exactly 120 s after the previous one: isolated (the limit is "less than")
+    run('2026-11-10T10:03:00Z', { version: 2 }), // another version has its own previous run: none
+  ];
+  const key = (population: { version: number; env: string; pace: string; runs: number }) => `v${population.version} ${population.env} ${population.pace} ${population.runs}`;
+  assert.deepEqual(
+    populationsOf(records, 120_000).map(key).sort(),
+    ['v1 http://localhost:8100 burst 1', 'v1 http://localhost:8100 isolated 2', 'v1 http://other:1 isolated 1', 'v2 http://localhost:8100 isolated 1'],
+  );
+  assert.equal(populationsOf(records, 0).every((population) => population.pace === 'isolated'), true);
+  assert.equal(populationsOf(records).length, 3, 'with no limit given: version x origin only, as before pace existed');
 });
 
 test('analyzeRoutine: a step added later has fewer samples and waits for its own baseline', () => {

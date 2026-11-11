@@ -148,6 +148,9 @@ export const envSchema = z.object({
   PERF_MIN_BASELINE_RUNS: integerFromEnv.default(5),
   PERF_ALERT_RATIO: z.coerce.number().gt(1).default(1.3),
   PERF_MIN_DELTA_MS: z.coerce.number().int().min(0).default(100),
+  // A run that starts less than this many seconds after the routine's previous run is a `burst` run, measured apart from the `isolated` ones (a warm application
+  // is much faster than a cold one: 5-10 ms against 450-1300 ms for a plugin call on the real WmsOffice). 0 = do not separate.
+  PERF_BURST_GAP_SECONDS: z.coerce.number().int().min(0).max(3600).default(120),
   // Records kept per routine (oldest dropped first).
   PERF_MAX_RECORDS: integerFromEnv.default(500),
 

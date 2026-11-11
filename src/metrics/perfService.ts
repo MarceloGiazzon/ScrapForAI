@@ -1,5 +1,5 @@
 import { env } from '../config/env.js';
-import { analyzeRoutine, type PerfConfig, type Population, type RoutineAnalysis, type SeriesAnalysis } from './perfAnalysis.js';
+import { analyzeRoutine, type Pace, type PerfConfig, type PerfPopulation, type RoutineAnalysis, type SeriesAnalysis } from './perfAnalysis.js';
 import { listPerfRoutines, readPerfRecords } from './perfStore.js';
 
 /** T3.4 read side: the series of a routine analysed with the configured thresholds. */
@@ -11,6 +11,7 @@ export function perfConfig(): PerfConfig {
     minBaselineRuns: env.PERF_MIN_BASELINE_RUNS,
     alertRatio: env.PERF_ALERT_RATIO,
     minDeltaMs: env.PERF_MIN_DELTA_MS,
+    burstGapMs: env.PERF_BURST_GAP_SECONDS * 1000,
   };
 }
 
@@ -19,13 +20,14 @@ export interface PerfQuery {
   version?: number;
   profile?: 'full' | 'functional';
   env?: string;
+  pace?: Pace;
 }
 
 /** undefined = the routine has no series at all. */
 export async function getRoutinePerformance(routineId: string, query: PerfQuery = {}): Promise<(RoutineAnalysis & { routineId: string; thresholds: PerfConfig }) | undefined> {
   const records = await readPerfRecords(routineId);
   if (records.length === 0) return undefined;
-  const select = { ...(query.version === undefined ? {} : { version: query.version }), ...(query.profile ? { profile: query.profile } : {}), ...(query.env ? { env: query.env } : {}) };
+  const select = { ...(query.version === undefined ? {} : { version: query.version }), ...(query.profile ? { profile: query.profile } : {}), ...(query.env ? { env: query.env } : {}), ...(query.pace ? { pace: query.pace } : {}) };
   const config = perfConfig();
   return { routineId, thresholds: config, ...analyzeRoutine(records, config, { limit: query.limit ?? 60, select }) };
 }
@@ -38,14 +40,14 @@ export interface PerfAlert {
   recentMs: number;
   ratio?: number;
   suspectBuild?: string;
-  population: Population;
+  population: PerfPopulation;
 }
 
 export interface PerfSummary {
   routineId: string;
   runs: number;
   greenRuns: number;
-  population?: Population;
+  population?: PerfPopulation;
   run?: Pick<SeriesAnalysis, 'samples' | 'baselineMs' | 'recentMs' | 'ratio' | 'alert' | 'note'>;
   alerts: PerfAlert[];
 }

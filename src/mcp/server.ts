@@ -375,16 +375,17 @@ server.registerTool(
       'With routineId: the sparkline points per step (oldest first, with build ids), the baseline (median of the last 20 green runs before the last 3), the recent time ' +
       '(median of the last 3), the ratio, whether it is an ALERT (recent > baseline x 1.3 and at least 100 ms slower) and, for an alert, the new build seen in the slow runs ' +
       '(the usual suspect). Only green runs and passed steps count; a new routine version, the functional profile and another environment are separate populations ' +
-      '(version/profile narrow the choice). Read-only.',
+      '(version/profile narrow the choice). A run that starts less than 2 minutes after the previous run of the same routine is a "burst" run, any other is "isolated": they are measured apart (a warm application is ' +
+      'much faster than a cold one) and `pace` narrows the choice. Read-only.',
     inputSchema: z
-      .object({ routineId: safeName.optional(), version: z.number().int().positive().optional(), profile: z.enum(['full', 'functional']).optional(), limit: z.number().int().min(1).max(500).optional() })
+      .object({ routineId: safeName.optional(), version: z.number().int().positive().optional(), profile: z.enum(['full', 'functional']).optional(), pace: z.enum(['burst', 'isolated']).optional(), limit: z.number().int().min(1).max(500).optional() })
       .strict(),
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
-  async ({ routineId, version, profile, limit }) => {
+  async ({ routineId, version, profile, pace, limit }) => {
     try {
       if (!routineId) return toToolResult(await getJson('/v1/metrics/routines'));
-      const query = new URLSearchParams({ ...(version === undefined ? {} : { version: String(version) }), ...(profile ? { profile } : {}), ...(limit === undefined ? {} : { limit: String(limit) }) });
+      const query = new URLSearchParams({ ...(version === undefined ? {} : { version: String(version) }), ...(profile ? { profile } : {}), ...(pace ? { pace } : {}), ...(limit === undefined ? {} : { limit: String(limit) }) });
       return toToolResult(await getJson(`/v1/metrics/routines/${encodeURIComponent(routineId)}${query.size > 0 ? `?${query.toString()}` : ''}`));
     } catch (error) {
       return toErrorResult(error);

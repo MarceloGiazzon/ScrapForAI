@@ -64,6 +64,7 @@ const querySchema = z
     version: z.coerce.number().int().positive().optional(),
     profile: z.enum(['full', 'functional']).optional(),
     env: z.string().max(300).optional(),
+    pace: z.enum(['burst', 'isolated']).optional(),
   })
   .strict();
 
