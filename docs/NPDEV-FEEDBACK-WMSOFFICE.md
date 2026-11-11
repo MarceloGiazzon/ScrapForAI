@@ -155,6 +155,21 @@ If the cost is meant (a sandbox per call), put the expected cold time in the plu
 **What ScrapForAI learned from it** (not NPDev's to fix): a baseline made of back-to-back runs and a "recent" made of nightly runs are two different populations, and the analysis compared them. Until the
 series separates runs by how they were started (or by the time since the previous run), a `slower` alert on a routine that has both kinds is a question to check against the application's own log, not a verdict.
 
+## 11. The business shell asks for the UI bundle of all 27 concepts before it looks for a token (found 2026-11-10 in the evidence of a passing run)
+
+**What happened.** Opening `/npdev-business-ui/index.html` with nobody signed in, in the first fraction of a second the shell sends `GET /api/me`, `/api/properties`, `/api/properties/scopes` and `/api/workspace_menus`
+(all `401`), and then one `GET /api/v1/runtime/metadata/ui/bundle?concept=<X>` for each of the 27 concepts of the model, then redirects to `login.html`, which aborts the ones still in flight. One passing run of a
+logged-in routine had 73 failed requests (26 answered 401, 36 `net::ERR_ABORTED`) and 18 to 33 console errors, and the console says `UI contract bundle unavailable for 'Area' (missing_bearer_token) -- falling back to the
+generated manifest's own (unfiltered) field metadata` 27 times.
+
+**Checked, not assumed:** it is not a retry loop. A page left on the login screen for 5 seconds made no further request, and the number of bundle requests equals the number of concepts. Only the first visit does this.
+
+**Why it hurts.** Every run, of every routine, starts with dozens of red lines in the network and the console: a test that watches for failed requests or console errors has to learn to ignore them, and a real
+401 later is lost among them. (ScrapForAI now treats the `net::ERR_ABORTED` ones as noise on `platform: npdev` and keeps the 401s.) The fallback to "unfiltered field metadata" also means the shell can build a
+form from metadata the signed-in user would not have been given; that one is for NPDev to judge.
+
+**Fix.** Check the token first and go to `login.html` before fetching anything else, or fetch a concept's bundle when that concept is opened.
+
 ---
 
 ## What one command should look like
