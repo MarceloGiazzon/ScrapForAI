@@ -1336,7 +1336,6 @@ async function runExplorationInner(request: ResolvedExplorationRequest): Promise
     durationMs: finishedAt.getTime() - startedAt.getTime(),
     targetUrl: normalizedTargetUrl,
     caller: request.caller ?? null,
-    ...(request.startedBy ? { startedBy: request.startedBy } : {}),
     ...(functional ? { profile: 'functional' as const } : {}),
     ...(clockEvents.length > 0 ? { clock: clockEvents } : {}),
     ...(piiReport ? { pii: piiReport } : {}),
@@ -1373,7 +1372,10 @@ async function runExplorationInner(request: ResolvedExplorationRequest): Promise
     evidence: runEvidence,
   };
 
-  const result = redactSecrets(rawResult, knownSecrets);
+  const redacted = redactSecrets(rawResult, knownSecrets);
+  // Who the run is for comes from the server (an id from the team's store, a role from a fixed list), never from the page, so it holds no secret and is added AFTER
+  // the redaction: blanking it because a vault value happens to be "admin" (the WmsOffice's own user is) printed the role as [REDACTED] and erased who ran what.
+  const result: ExplorationResult = request.startedBy ? { ...redacted, startedBy: request.startedBy } : redacted;
   await saveJsonFile(artifactStore.resultPath().absolutePath, result);
 
   // Sanitized request for "save this run as a routine" (T1.3). Never the credential values: only

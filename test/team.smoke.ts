@@ -147,6 +147,16 @@ test('a real run records who started it: the person, root for the installation k
   assert.match(await report.text(), /ana \(ScrapForAI\)/);
 });
 
+test('startedBy is not blanked by the redaction when a vault value of the run equals it (the WmsOffice user is called "admin")', async () => {
+  const set = await api('POST', '/v1/credentials/clash', ROOT_KEY, { boundOrigins: [deadOrigin], values: { loginUser: 'admin', loginPassword: 'clash-placeholder-pass-1' }, tags: [] });
+  assert.equal(set.status, 201);
+  const run = await api('POST', '/v1/explorations/run', ROOT_KEY, { targetUrl: `${deadOrigin}/`, credentialSet: 'clash', steps: [{ id: 'open', action: 'goto', url: '$targetUrl' }] });
+  assert.deepEqual(run.json.startedBy, { userId: 'root', role: 'admin' }, 'the role is still "admin", not [REDACTED]');
+  const stored = await api('GET', `/v1/runs/${run.json.jobId}`, ROOT_KEY);
+  assert.equal(stored.json.summary.startedBy, 'root');
+  assert.deepEqual(stored.json.detail.startedBy, { userId: 'root', role: 'admin' });
+});
+
 test('a target profile limited to some people: the listed runner gets a real run, another runner is refused with 403 before a browser starts', async () => {
   const ben = JSON.parse(cli(['users', 'create', 'ben', '--role', 'runner', '--json']).stdout).result.key as string;
   const profile = { name: 'Locked', environment: 'dev', baseUrl: `${deadOrigin}/`, credentialSets: [], allowedUsers: ['ana'] };
