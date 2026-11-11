@@ -127,6 +127,34 @@ script under a captured pipe.
 - **`roleName` is upper-cased silently.** `create-user` stores `USER` while `dev.permissions.json` grants are for `user`; it works
   (the `identity_users` denial and the business reads both behave), but nothing says the match is case-insensitive.
 
+## 10. The first plugin calls after a pause take 0.5 to 1.3 s; a warm call takes 5 to 10 ms (found 2026-11-10, from a performance alert)
+
+**What happened.** ScrapForAI's performance series flagged `reg-218` ("Importar Contagem (Parse)"): the step that waits for the grid after the click went from about 50 ms to about 850 ms,
+12 times slower, **on the same build** (`2026-09-29T132447.379129900Z`) and in the same JVM (the log file shows one process since 2026-11-03). It was not a regression. The time is inside the server:
+
+| When | Plugin call (`phase=start` to `phase=finish` in the app's own log) |
+|---|---|
+| 2026-11-05 02:08, two calls 10 s apart | 1328 ms, 1165 ms |
+| 2026-11-05 02:13 to 02:16, 22 calls 9 s apart | 0 to 37 ms (about 10 ms) |
+| 2026-11-08 20:08, 20:13, 20:52; 11-09 02:00; 11-10 02:00 (each after minutes or hours without a call) | 1180, 600, 463, 466, 635 ms |
+| 2026-11-10 23:05:50, then 25 s later, then 13 s later (a controlled run, three browser runs in a row) | 650 ms, 478 ms, **5 ms** |
+
+**Checked, not inferred:** in the controlled run the browser measured the same call (`performance` resource timing of the `fetch`): 680 ms total with 679 ms before the first byte, so the wait is the server's,
+not the page's, the network's or the grid's rendering. The 5 ms call and the 650 ms call send the same CSV. Nothing is logged between `phase=start` and `phase=finish`, so the log cannot say what the call
+spends the time on.
+
+**Inferred, not proven:** the first one or two plugin calls after a pause pay for something that the next ones do not (class loading or compiling the plugin's source, JIT, a sandbox that is set up per
+call and then cached, or Windows trimming an idle process's memory). The 11-05 burst stayed fast for minutes of pauses while 11-08 was slow after four, so it is not a simple timeout.
+
+**Why it hurts.** The first click after a quiet period is the one a person (and every nightly test) always sees. A test with a 1 s expectation on an import passes in a burst and fails at 02:00; a performance
+series built from bursts calls the nightly run a regression.
+
+**Fix.** Say in the log what the call does (`phase=load`/`phase=compile` with times) and either keep that work cached for the life of the process or do it once at boot, before `/actuator/health` says UP.
+If the cost is meant (a sandbox per call), put the expected cold time in the plugin documentation, so a test can allow for it.
+
+**What ScrapForAI learned from it** (not NPDev's to fix): a baseline made of back-to-back runs and a "recent" made of nightly runs are two different populations, and the analysis compared them. Until the
+series separates runs by how they were started (or by the time since the previous run), a `slower` alert on a routine that has both kinds is a question to check against the application's own log, not a verdict.
+
 ---
 
 ## What one command should look like
